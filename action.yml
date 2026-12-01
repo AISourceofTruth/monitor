@@ -1,0 +1,156 @@
+# aisourceoftruth/monitor: watch the aisourceoftruth.com log from your own repo.
+#
+# Each run checks the latest signed checkpoint against the published log
+# policy (log key and independent witness quorum), checks it is consistent with
+# the checkpoint the last run stored (from the C2SP tiles under /log/), watches
+# chosen publishers' key, domain and identity events, and checks the registry
+# witness's own cosignature log for split views. Public routes only: no
+# registry token. On an alert the run fails and opens (or comments on) one
+# issue labeled aisot-monitor.
+#
+# With the assess input set, the run is a dependency gate instead: it asks the
+# public GET /v1/model/assess (no token) about every digest and asset:<hash>
+# line in the list file, writes a job summary table and one JSON file of the
+# receipts, and fails on a do_not_rely verdict (or on check, with
+# fail-on: check). The log checks, state and issue are skipped in that mode.
+#
+# This directory is the source of the action. It stands alone (vendor/ is
+# written by scripts/build-action.mjs) and is mirrored to the standalone
+# aisourceoftruth/monitor repo with
+#   node scripts/mirror-action.mjs --action monitor --out <folder>
+# (pushing is an operator step). Until that repo exists, copy the tree into
+# your repo and use it by path (uses: ./.github/actions/aisot-monitor); inside
+# this repo: uses: ./packages/monitor
+name: "aisot monitor"
+description: "Monitor the aisourceoftruth.com transparency log: checkpoint signatures, witness quorum, consistency over time, and publisher key events."
+branding:
+  icon: "eye"
+  color: "gray-dark"
+
+inputs:
+  origin:
+    description: "Registry origin."
+    required: false
+    default: "https://aisourceoftruth.com"
+  policy:
+    description: "Log policy (C2SP tlog-policy) URL or file path. Defaults to <origin>/log/policy."
+    required: false
+    default: ""
+  vkey:
+    description: "Pin the log's Ed25519 vkey. When set, only this key's signature counts and a policy that drops it is an alert."
+    required: false
+    default: ""
+  publishers:
+    description: "Publisher ids to watch for key.*, domain.set and identity.verified events (comma or newline separated)."
+    required: false
+    default: ""
+  state-mode:
+    description: "Where the state lives between runs: 'cache' (the Actions cache) or 'file' (state-path in your repo; commit it, or set commit-state)."
+    required: false
+    default: "cache"
+  state-path:
+    description: "Path of the state file."
+    required: false
+    default: ".aisot-monitor/state.json"
+  cache-key:
+    description: "Cache key prefix for state-mode cache. Use one per monitored origin."
+    required: false
+    default: "aisot-monitor"
+  commit-state:
+    description: "With state-mode file: commit and push the state file after each run (needs contents: write)."
+    required: false
+    default: "false"
+  file-issue:
+    description: "Open or comment on one issue labeled aisot-monitor when a check fails (needs issues: write)."
+    required: false
+    default: "true"
+  same-operator:
+    description: "Set to true only when the registry's own operator runs this monitor: the summary and issue say it is not an independent check."
+    required: false
+    default: "false"
+  assess:
+    description: "Path to a list file of registry dependencies (by convention aisot.depends): one record digest or asset:<sha256> per line, # comments. When set, the run is the assess gate instead of the log monitor."
+    required: false
+    default: ""
+  fail-on:
+    description: "With assess: the verdict that fails the run, 'do_not_rely' (check only warns) or 'check' (check fails too)."
+    required: false
+    default: "do_not_rely"
+  assess-output:
+    description: "With assess: where to write the JSON file of every assess receipt, for a later step to archive as evidence."
+    required: false
+    default: "aisot-assess.json"
+  github-token:
+    description: "Token for the issue (the default job token is enough)."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  summary:
+    description: "JSON summary of the run: checkpoint, consistency, quorum, events, alerts."
+    value: ${{ steps.monitor.outputs.summary }}
+  alerts:
+    description: "Number of alerts (with assess: the number of dependencies that failed the gate)."
+    value: ${{ steps.monitor.outputs.alerts }}
+  assess-output:
+    description: "With assess: the path of the JSON file of receipts."
+    value: ${{ steps.monitor.outputs.assess-output }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore monitor state
+      if: inputs.assess == '' && inputs.state-mode == 'cache'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ inputs.state-path }}
+        key: ${{ inputs.cache-key }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ inputs.cache-key }}-
+
+    - id: monitor
+      shell: bash
+      env:
+        AISOT_MONITOR_ORIGIN: ${{ inputs.origin }}
+        AISOT_MONITOR_POLICY: ${{ inputs.policy }}
+        AISOT_MONITOR_VKEY: ${{ inputs.vkey }}
+        AISOT_MONITOR_PUBLISHERS: ${{ inputs.publishers }}
+        AISOT_MONITOR_STATE: ${{ inputs.state-path }}
+        AISOT_MONITOR_FILE_ISSUE: ${{ inputs.file-issue }}
+        AISOT_MONITOR_SAME_OPERATOR: ${{ inputs.same-operator }}
+        AISOT_MONITOR_ASSESS: ${{ inputs.assess }}
+        AISOT_MONITOR_FAIL_ON: ${{ inputs.fail-on }}
+        AISOT_MONITOR_ASSESS_OUTPUT: ${{ inputs.assess-output }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      # Keep the exit code for the last step, so the state is saved first.
+      run: |
+        set +e
+        node "${{ github.action_path }}/monitor.mjs"
+        echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+    - name: Save monitor state
+      if: always() && inputs.assess == '' && inputs.state-mode == 'cache'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ inputs.state-path }}
+        key: ${{ inputs.cache-key }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Commit monitor state
+      if: always() && inputs.assess == '' && inputs.state-mode == 'file' && inputs.commit-state == 'true'
+      shell: bash
+      env:
+        STATE_PATH: ${{ inputs.state-path }}
+      run: |
+        git config user.name "aisot-monitor"
+        git config user.email "aisot-monitor@users.noreply.github.com"
+        git add "$STATE_PATH"
+        if git diff --cached --quiet; then echo "state unchanged"; exit 0; fi
+        git commit --quiet -m "aisot-monitor state"
+        git push --quiet
+
+    - name: Fail on an alert
+      if: steps.monitor.outputs.exit_code != '0'
+      shell: bash
+      run: |
+        echo "::error::aisot monitor: alert or failed check (exit ${{ steps.monitor.outputs.exit_code }}); see the job summary"
+        exit 1
