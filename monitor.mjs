@@ -161,15 +161,19 @@ async function subproof(m, start, n, whole, tr) {
 
 /** PROOF(m, D[n]) (RFC 6962 section 2.1.2) from tiles of the size-n tree.
  *  RFC 6962 defines it for 0 < m <= n; every tree extends the empty one, so
- *  its proof is empty. subproof() never ends outside that range. */
+ *  its proof is empty. subproof() never ends outside that range, or on a size
+ *  that is not a whole number. */
 export async function consistencyProofFromTiles(tr, m, n) {
+  if (!(Number.isSafeInteger(m) && Number.isSafeInteger(n) && m >= 0 && m <= n)) {
+    throw new RangeError(`no consistency proof from tree size ${m} to ${n}`);
+  }
   if (m === 0) return [];
-  if (!(m > 0 && m <= n)) throw new RangeError(`no consistency proof from tree size ${m} to ${n}`);
   return subproof(m, 0, n, true, tr);
 }
 
 /** Verify a consistency proof (RFC 9162 section 2.1.4.2). */
 export function verifyConsistency(first, second, firstHash, secondHash, proof) {
+  if (!(Number.isSafeInteger(first) && Number.isSafeInteger(second) && first >= 0)) return false;
   if (first > second) return false;
   if (first === second) return proof.length === 0 && eq(firstHash, secondHash);
   if (first === 0) return proof.length === 0 && eq(firstHash, sha256()); // the empty tree's root is SHA-256 of nothing
