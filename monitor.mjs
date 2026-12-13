@@ -159,8 +159,12 @@ async function subproof(m, start, n, whole, tr) {
   return [...(await subproof(m - k, start + k, n - k, false, tr)), await tr.mth(start, k)];
 }
 
-/** PROOF(m, D[n]) (RFC 6962 section 2.1.2) from tiles of the size-n tree. */
-export function consistencyProofFromTiles(tr, m, n) {
+/** PROOF(m, D[n]) (RFC 6962 section 2.1.2) from tiles of the size-n tree.
+ *  RFC 6962 defines it for 0 < m <= n; every tree extends the empty one, so
+ *  its proof is empty. subproof() never ends outside that range. */
+export async function consistencyProofFromTiles(tr, m, n) {
+  if (m === 0) return [];
+  if (!(m > 0 && m <= n)) throw new RangeError(`no consistency proof from tree size ${m} to ${n}`);
   return subproof(m, 0, n, true, tr);
 }
 
@@ -168,7 +172,7 @@ export function consistencyProofFromTiles(tr, m, n) {
 export function verifyConsistency(first, second, firstHash, secondHash, proof) {
   if (first > second) return false;
   if (first === second) return proof.length === 0 && eq(firstHash, secondHash);
-  if (first === 0) return proof.length === 0;
+  if (first === 0) return proof.length === 0 && eq(firstHash, sha256()); // the empty tree's root is SHA-256 of nothing
   if (proof.length === 0) return false;
   const path = isPow2(first) ? [firstHash, ...proof] : proof;
   let fn = first - 1;
@@ -413,7 +417,8 @@ async function checkConsistency({ get, prefix, origin, cp, note, state, alerts, 
   } catch (err) {
     if (!(err instanceof TilesUnavailable)) throw err;
     method = "consistency proof API";
-    const body = await getJson(get, `${origin}/v1/proofs/consistency?from=${prev.size}&to=${cp.size}`);
+    // From the empty tree there is no proof to ask for.
+    const body = prev.size === 0 ? {} : await getJson(get, `${origin}/v1/proofs/consistency?from=${prev.size}&to=${cp.size}`);
     const proof = (body.proof ?? []).map((h) => new Uint8Array(Buffer.from(h, "hex")));
     ok = verifyConsistency(prev.size, cp.size, prevRoot, cp.root, proof);
   }
